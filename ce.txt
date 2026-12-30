@@ -1,16 +1,182 @@
-On simplifie : je veux UN seul programme exécuté réellement sur BigQuery,
-aujourd'hui.
+Objective
+Phase 1 (terminée) : transcription SAS Pacifica → Python/SQL BigQuery avec recette locale DuckDB « IDENTIQUE ».
+Phase 2 (en cours) : déterminer quels programmes des 5 projets (Bilan MA/MP, Règlements, Bulletins, Suivi DG, Suivi PJ) peuvent s'exécuter entièrement sur BigQuery caa-data-domsin-rec-ee, avec un code unique qui reste identique en local (DuckDB) et sur BigQuery.
+Étape 1 (inventaire) faite ; l'étape 2 (robustesse des 3 adaptations) attend l'accord de l'utilisateur.
+Important Details
+Environnement
+Python : /home/user/venv/bin/python.
+Dépôt workstation : /home/user/pacifica_migration, remote https://gitlab.assurances.group.gca/kawtar.elallali/pacifica_migration.git, branche main.
+Clone Windows : C:\Users\kawtar.elallali\pacifica_migration_git.
+git push est interdit à l'agent (règle de permission) : l'utilisateur pousse lui-même depuis la workstation, puis fait git pull sous Windows.
+Le venv workstation contient google-cloud-bigquery 3.47.2.
+Règles
+Aucune donnée réelle dans le code ou les tests ; aucune valeur réelle affichée (requêtes d'agrégat uniquement).
+SAS originaux jamais modifiés (encodage cp1252).
+Git : uniquement des chemins explicites.
+Ne pas modifier env.json soi-même : lister les ajouts à faire à la main. Le env.json de PJ a été restauré depuis HEAD.
+Ne jamais créer de dossier dont le nom finit par un espace.
+Fichiers communs : ne les modifier que sur demande.
+Garde-fous BigQuery (à conserver)
+maximum_bytes_billed.
+Aucune écriture hors du dataset de travail personnel, jamais dans DPT_SIN_* ni dans un dataset partagé.
+Pas de création de dataset sans accord.
+Recette BigQuery : rapatrier le résultat en local, puis commun.comparer_sas --sans-exemples ; pas de chargement des références SAS dans BigQuery.
+Aucun if bigquery dans src/scripts : tout passe par commun/sources.py et le client.
+Tous les tests DuckDB doivent rester verts ; pour chaque projet basculé, lister les comparaisons locales à relancer.
+Accès BigQuery
+Fonctionne depuis la workstation après authentification de l'utilisateur :
+gcloud auth login
+gcloud auth application-default login
+gcloud auth application-default set-quota-project caa-data-domsin-rec-ee
+La session expire au redémarrage : on retombe alors sur l'erreur « VPC Service Controls » (compte pio-ia@caa-workstations-ma-hprd-d2). Compte attendu : kawtar.elallali@ca-pacifica.fr.
+Location : europe-west1.
+Aucun dataset personnel n'existe ; nom proposé : SUIVI_TRIMESTRIEL_PJ_KELALLALI (non créé, en attente d'accord).
+Contenu BigQuery
+Photos : DPT_SIN_DGL.SIN_DGL_mmaa (1222, 1223, 1224, 1225, 1125, 0126) et DPT_SIN_GTIE.SIN_GTIE_mmaa (1223, 1224, 1225). DPT_TMP_SIN_GTIE porte 0125, 0126, 1125.
+Les datasets DATEmmaa existent mais sont vides.
+HISTO2 : créé le 28/12. ARCHI_SIN_DGL, ARCHI_SIN_GTIE et BASE_SIN_* ont leurs colonnes mais 0 ligne. ARCHI_SIN_REG et ARCHI_SIN_COU sont absentes.
+Les colonnes CHARGEmmaa de ARCHI_SIN_DGL s'arrêtent à CHARGE0926 ; Bilan 06 demande CHARGE1026 et CHARGE1126.
+Absents :
+REFERENTIEL_DOMAINES, FORMATS, CP_CI, HISTO_FFT_IRSA, REF_EXPERT ;
+SIN_HLIT, SIN_CIRC, SIN_REG, SIN_BCA, SIN_OMT, MVTPR*, RESILPRE, COTISAT, PORTEFAP ;
+DTM.HISTO_OUVERTURES_UGS_PJ ;
+photos historiques.
+RFSSRC.REF_EVT_CLIM est disponible.
+Les colonnes dates (DTOUV, DTCLOS, DTSURV…) sont en TIMESTAMP, toujours à 00:00:00 (vérifié par agrégat). Seule DTAFFECT_H porte une heure, et elle n'est pas utilisée.
+SITGAR est absente de tous les SIN_DGL, et MOTIFCLOTURE de 1222 et 1223 : DG et PJ les lisent comme NULL, comme en SAS.
+Trois adaptations nécessaires (logique métier inchangée) :
+Mapping des noms de tables par environnement.
+DATE() sur les TIMESTAMP.
+_ordre recalculé par une clé métier (il n'existe pas dans BigQuery).
+Clés CLES_ORDRE proposées (à valider côté métier / Accenture) :
+Table	Clé
+SIN_DGL, SIN_CIRC, SIN_OMT	SIN
+SIN_GTIE	SIN, GTIESIN, DTOUV, DTCLOS
+SIN_HLIT	SIN, PRODUIT, TIMESTAMP, DHISTLIT, TYGES, NIVLIT
+SIN_REG	SIN, NUMREG
+SIN_BCA	SIN, NUMRAP
+COTISAT	DTREF, PRODUIT, GTIE
+PORTEFAP	DTREF, PRODUIT
+Les autres colonnes lues servent de départage final, en NULLS FIRST.
 
-1. Choisis le programme le plus simple dont toutes les sources sont
-   chargées et non vides pour au moins un mois d'étude (photos 12/22 à
-   01/26). Dis-moi lequel et pour quel mois.
-2. Exécute-le pour de vrai en LECTURE SEULE : la chaîne complète en une
-   seule requête SELECT (comme pour le dry run de inventaire_bigquery.py),
-   sans CREATE ni écriture dans aucun dataset, avec maximum_bytes_billed.
-   Le résultat est récupéré en local (DataFrame → parquet hors dépôt,
-   dans C:/Users/kawtar.elallali/... ou sur la workstation hors Git).
-3. Exécute le même programme, même mois, en local DuckDB si les photos
-   sont dans un Infocentre, et compare les deux avec
-   commun.comparer_sas --sans-exemples. Sinon, donne-moi seulement :
-   nombre de lignes, colonnes, octets facturés, durée.
-Aucune valeur réelle affichée. Ne modifie pas le code des scripts métier.
+Usages critiques de _ordre
+PJ : ctes_chemin, AnnexeMacroC, AnnexeMacroF.
+DG : MIN(_ordre) dans referentiels, PartieG.
+Bilan : SinDgl, EncoursSinDgl, Experts, GarantieSinistre, EncoursSinMP, SourceOuverture, Portefeuille.
+Règlements : Fusion, Cumul, ReglementUnique, NbReglements60.
+Bulletins : GarantsPhoto, PhotosFusionnees, RecolteDossiers, BilanCampagne, RecolteContrats, BaseBulletin, SinistresClimatiques.
+Ajout à faire à la main dans env.json > dev (version actuelle ; l'étape 2 prévoit la détection automatique des TIMESTAMP via INFORMATION_SCHEMA au lieu de colonnes_date_timestamp) :
+backend : bigquery ; project_id : caa-data-domsin-rec-ee ; location : europe-west1 ;
+dataset_cible : dataset personnel ; maximum_bytes_billed : 20000000000 ;
+tables_sources :
+DATE{mmaa}.SIN_DGL → DPT_SIN_DGL.SIN_DGL_{mmaa} ;
+DATE{mmaa}.SIN_GTIE → DPT_SIN_GTIE.SIN_GTIE_{mmaa} ;
+entrées exactes DATE0125, DATE0126, DATE1125.SIN_GTIE → DPT_TMP_SIN_GTIE... ;
+colonnes_date_timestamp.
+Faits de recette (phase 1)
+saspy exporte les colonnes formatées sous forme arrondie et gère mal les noms avec espaces ou +. D'où extraire_reference.py : formats numériques passés en BEST32., noms renommés le temps de l'extraction puis restaurés.
+etat est tronqué à 'C - clos autre' (longueur fixée par 'S - sans suite') dans PJ E et DG D/G ; options : partie_e.etat (PJ) et etat.longueur (DG).
+Ordre SAS / BigQuery : comparaison toujours par clé ; écarts d'arrondi au dernier chiffre acceptés.
+Volumétrie SAS (lignes de code sans commentaires) :
+Programme	Lignes de code	Brut
+Suivi PJ (14 fichiers)	1 634	2 996
+Suivi DG (12 fichiers, dont 3 annexes)	2 099	3 089
+Récolte	226	566
+Grande Ampleur	225	754
+Work State
+Completed
+Recettes clôturées :
+Règlements MA/MP, IARD, Récolte, Grande Ampleur (GRELE0625 : arrondis seulement après réextraction élargie ; README GA, commit 8f10619) ;
+Suivi DG A–I, confirmé par l'utilisateur ;
+Suivi PJ A vf/ugs, B vf/ugs, C ugs, D vf, ETP, E, confirmé par l'utilisateur.
+Suivi PJ : code complet (parties, annexes, export Excel 8 onglets) et tests (26 aujourd'hui). Commits 7f9c12c → 0a99136.
+Outils :
+outils/extraire_par_lots.py : une session SAS, reprise, plusieurs kits chaînés, CRLF, gestion de l'« Accès refusé » au renommage.
+outils/extraire_reference.py : BEST32., noms sûrs ; commits 11208b4, e22d843/1b10b90.
+Fix DG : photos communes A-H/I extraites avec l'union des filtres (commit 90d7e5f).
+Explications fournies (sans code) : core lib et macro-variables pour Accenture, intégration Kestra, fonctionnement de main.py.
+Phase 2 :
+outils/couverture_bigquery.py et outils/besoins_sources.json (commits 65b32d5, d49b3a6).
+Couche commune commun/sources.py (resoudre, nom_sql, colonne_lue, ordre_metier, CLES_ORDRE).
+BqClient : maximum_bytes_billed, garde-fou d'écriture, location.
+commun/clients.py (datasets_ecriture).
+PJ branché (lib/pj.py sql_photos/colonnes_photos, lib/parametres.py ordre_lecture, lib/clients.py env_sources, context.json "ordre_lecture": "cle_metier", tests/test_sources.py) ; commit ea2b712. Les 65 tests des 5 projets sont verts.
+Dry run de PJ A vf (mois 2025-12) avec mapping : OK, 0,43 Go.
+Étape 1 inventaire : outils/inventaire_bigquery.py (commits 673948a, f977f64), sorties outils/inventaire_bigquery.xlsx et outils/inventaire_bq_cache.json, avec la session en direct.
+Résultat : aucun programme exécutable entièrement au mois de recette ; 31 programmes BLOQUÉ (données), aucun BLOQUÉ (code).
+Bilan 01/04 : dry run OK, mais sources HISTO2 vides.
+Bilan 08/09 : SQL construit à l'exécution, sources vides.
+PJ A vf : il ne manque que la photo 0926.
+Message à l'équipe data rédigé (tables manquantes et programmes débloqués par chacune).
+Active
+En attente de l'accord de l'utilisateur pour l'étape 2 :
+détection automatique des TIMESTAMP via INFORMATION_SCHEMA.COLUMNS avec cache, sans conversion en local ;
+mapping avec test prouvant la priorité des entrées exactes sur DATE{mmaa} ;
+liste des clés _ordre ;
+bascule des projets un par un.
+L'utilisateur doit relancer la recette locale de PJ avec ordre_lecture=cle_metier (python -m src.main --env local puis les 8 cmp) pour confirmer qu'elle reste IDENTIQUE.
+Blocked
+Exécution réelle sur BigQuery : dataset personnel inexistant (nom ou autorisation de création à fournir) ; données manquantes ou vides (voir Important Details).
+Push : la workstation a 5 commits d'avance (65b32d5, d49b3a6, ea2b712, 673948a, f977f64) ; l'utilisateur doit lancer git push origin main.
+3 annexes Suivi DG (Annexes_NH_DDE.sas, Annexes_refus_IARD.sas, Annexes_refus_IARD_12mg.sas) : seuls les SAS sont dans le dépôt (commits e01e368, f48c853, 8094495) ; transcription Python non poussée, recette à faire.
+Next Move
+Attendre l'accord de l'utilisateur, puis réaliser l'étape 2 dans commun/sources.py / le client, sans toucher à src/scripts : détection TIMESTAMP via INFORMATION_SCHEMA avec cache, test de priorité du mapping, liste des clés. Basculer les projets un par un (PJ fait ; puis DG, Bilan, Règlements, Bulletins), garder les tests verts, et lister à chaque fois les cmp locaux à relancer.
+Une fois le dataset personnel disponible et les données chargées : exécution réelle d'un programme (PJ A vf ou Bilan 01/04 quand HISTO2 sera rempli) avec maximum_bytes_billed, rapatriement en local, comparer_sas --sans-exemples. Relancer python outils/inventaire_bigquery.py (session authentifiée) quand de nouvelles tables arrivent. Ensuite : recette des 3 annexes DG, README Récolte / Suivi DG / Suivi PJ.
+Relevant Files
+commun/sources.py : couche commune (mapping, DATE(), _ordre par clé métier, CLES_ORDRE).
+commun/BqClient.py, commun/clients.py : bytes facturés, garde-fou d'écriture, location.
+outils/inventaire_bigquery.py, outils/inventaire_bigquery.xlsx, outils/inventaire_bq_cache.json : inventaire de l'étape 1 et dry runs.
+outils/couverture_bigquery.py, outils/besoins_sources.json, outils/couverture_bigquery_caa-data-domsin-rec-ee.xlsx : besoins par programme et couverture.
+programmes/suivi trimestrielle pj/ : lib/pj.py, lib/parametres.py, lib/clients.py, config/context.json, config/env.json (restauré, sans dev), tests/test_sources.py, outils/extraire_par_lots.py, outils/extraire_reference.py, src/main.py (--mois-etude, --date-reference).
+programmes/suivi_trimestriel_dg/ : lib/referentiels.py, lib/regles.py (etat.longueur), outils/generer_kit_extraction.py, annexes SAS.
+programmes/reporting/bilan_ma_mp/ : programmes 01-09 ; 05/07/08/09 ont un SQL construit à l'exécution ; outils/extraire_tables_sas.py partagé.
+programmes/demandes/reglements_ma_mp/, programmes/climatique/bulletins_mensuels/ : projets à basculer à l'étape 2.
+commun/comparer_sas.py : comparateur de recette.
+131 t/s
+Suivi PJ A_VF a tourné pour de vrai sur BigQuery, en lecture seule, pour le mois d'étude 2025-12 : 14 231 lignes × 17 colonnes, 0,435 Go facturés, 1 s côté BigQuery. Je n'ai pas pu faire la comparaison avec DuckDB depuis la workstation, car les photos locales ne s'y trouvent pas.
+
+1. Programme choisi
+C'est le plus simple : une seule requête et 6 sources, toutes présentes et non vides pour 2025-12.
+
+Source dans le code	Table BigQuery
+DATE1223.SIN_DGL / SIN_GTIE	DPT_SIN_DGL.SIN_DGL_1223 / DPT_SIN_GTIE.SIN_GTIE_1223
+DATE1224.SIN_DGL / SIN_GTIE	..._1224
+DATE1225.SIN_DGL / SIN_GTIE	..._1225
+Au mois de recette (2026-09), il lui manque la photo 0926. Les autres programmes ont besoin d'au moins une table absente ou vide (HISTO2, REFERENTIELS, SIN_CIRC/HLIT/BCA/REG, MVTPR*…).
+
+2. Exécution sur BigQuery
+SQL : celui que génère le projet (src.main --env local --afficher-sql --programme A_VF --mois-etude 2025-12), sans modification. J'ai seulement retiré le CREATE OR REPLACE TABLE, ce qui laisse une seule requête SELECT. La lecture des sources est la même que dans le dry run de l'inventaire : mapping des noms et DATE() sur les TIMESTAMP.
+Garde-fous :
+dry run préalable, et arrêt si le type de requête n'est pas SELECT ou si un mot d'écriture apparaît dans le SQL ;
+maximum_bytes_billed à 2 Go ;
+aucune table de destination : BigQuery a seulement mis le résultat dans son dataset anonyme temporaire, ce que j'ai vérifié.
+Mesure	Valeur
+Lignes × colonnes	14 231 × 17 (16 colonnes métier + _ordre)
+Octets traités / facturés	434 188 728 / 435 159 040 (0,435 Go)
+Durée BigQuery	1,0 s (13,3 s de temps de calcul cumulé)
+Durée du script (requête + rapatriement)	2,0 s
+Clé ANNEE_OUV, MOIS_OUV, TYPE_GESTION_PJ, MENTION, PRODUIT, gtiesin, GTIE_PART_PRO, NATLIT	unique (14 231 valeurs distinctes)
+Une première exécution a planté au rapatriement, parce que le venv n'a ni db-dtypes ni pyarrow. J'ai relu son résultat sans la relancer, donc sans nouvelle facturation. Il y a donc deux exécutions facturées en tout (2 × 0,435 Go).
+
+Le script et le parquet sont hors Git, et le code du dépôt n'a pas été modifié :
+
+script : /home/user/bq_resultats/executer_pj_a_vf.py
+résultat : /home/user/bq_resultats/PJ_A_VF_202512_bigquery/data.parquet
+3. Comparaison avec DuckDB
+Je ne l'ai pas faite : aucun dossier DATE1223, DATE1224 ou DATE1225 n'existe sur la workstation, et l'Infocentre (C:/Users/kawtar.elallali/Infocentre_suivi_pj) n'est pas accessible d'ici. Pour la faire sous Windows :
+
+Vérifier que Infocentre_suivi_pj contient SIN_DGL et SIN_GTIE pour 1223, 1224 et 1225. La photo 1223 n'a sans doute pas servi à la recette 2026-09, donc il faudra peut-être l'extraire avec extraire_par_lots.py.
+Copier le dossier PJ_A_VF_202512_bigquery dans C:\Users\kawtar.elallali\bq_resultats\.
+Lancer la comparaison (le lancement écrase OUT_A_OUV_PAR_MOIS 2026-09 dans le fichier DuckDB local ; il faudra relancer en 2026-09 pour revenir à l'état de recette) :
+cd "programmes\suivi trimestrielle pj"
+python -m src.main --env local --programme A_VF --mois-etude 2025-12
+cd ..\..
+python -m commun.comparer_sas --projet "programmes/suivi trimestrielle pj" --env local ^
+  --table SUIVI_TRIMESTRIEL_PJ.OUT_A_OUV_PAR_MOIS ^
+  --reference "C:/Users/kawtar.elallali/bq_resultats/PJ_A_VF_202512_bigquery" ^
+  --cle ANNEE_OUV,MOIS_OUV,TYPE_GESTION_PJ,MENTION,PRODUIT,gtiesin,GTIE_PART_PRO,NATLIT --sans-exemples
+Aucune valeur réelle n'a été affichée : seulement des comptes, des noms de tables et de colonnes, et des métadonnées de job.
+
+277.8 t/s
+
+
