@@ -1,42 +1,86 @@
-Objectif : savoir quels programmes peuvent s'exécuter ENTIÈREMENT sur
-BigQuery (caa-data-domsin-rec-ee) dès aujourd'hui, avec un code qui
-reste exécutable à l'identique en local (DuckDB) ET sur BigQuery.
+Then I run python outils/inventaire_bigquery.py. The script is committed (673948a); it generates each program's SQL without touching the projects' code and dry-runs the whole chain as a single query.
 
-ÉTAPE 1 – Inventaire (aucune modification de code)
-Pour chaque programme des 5 projets (Bilan MA/MP, Règlements, Bulletins,
-Suivi DG, Suivi PJ), et pour le mois d'étude de recette utilisé :
-- vérifie que TOUTES les tables sources existent dans BigQuery pour TOUS
-  les mois/photos nécessaires (après mapping) ;
-- vérifie que toutes les colonnes lues existent (ou sont gérées comme
-  NULL, comme en SAS) ;
-- lance un dry run du SQL complet du programme (aucune exécution réelle,
-  aucune écriture, aucune valeur affichée).
-Donne-moi un tableau :
-programme | tables OK / manquantes (avec mois manquants) | colonnes
-manquantes | dry run OK / erreur | verdict : EXÉCUTABLE MAINTENANT /
-BLOQUÉ (données) / BLOQUÉ (code).
-Trie le tableau : d'abord les exécutables maintenant.
+Program	Tables OK / required	Missing tables (months)	Missing columns	Dry run	Verdict
+Bilan 02	2/3	REFERENTIELS.FORMATS	–	not run	BLOQUÉ (données)
+Bilan 01, 04, 08, 09	0/1–2	HISTO2.ARCHI_SIN_DGL / ARCHI_SIN_GTIE	–	not run	BLOQUÉ (données)
+Bilan 03	0/5	SIN_CIRC (1221 to 1225)	–	not run	BLOQUÉ (données)
+Bilan 05	0/16	MVTPRMA/MP/M9, RESILPRE (1222 to 1225)	–	not run	BLOQUÉ (données)
+Bilan 06	0/3	HISTO2 ×2, FORMATS	–	not run	BLOQUÉ (données)
+Bilan 07	2/11	HISTO2 ×3, REF_EXPERT, SIN_OMT (1221 to 1225)	–	not run	BLOQUÉ (données)
+Règlements MA/MP	0/3	HISTO2.ARCHI_SIN_DGL/GTIE/REG	–	not run	BLOQUÉ (données)
+Bulletins IARD	1/8	HISTO2, CP_CI, FORMATS; SIN_DGL/SIN_GTIE (0725, 0726)	–	not run	BLOQUÉ (données)
+Bulletins Récolte	4/10	SIN_DGL/SIN_GTIE (0725, 0726); MVTPRAC/MC (0726)	–	not run	BLOQUÉ (données)
+Bulletins Grande Ampleur	7/12	SIN_DGL (0625, 0626, 0726); SIN_GTIE (0626, 1222)	–	not run	BLOQUÉ (données)
+Suivi DG A, E	2/5	REFERENTIEL_DOMAINES; DGL + GTIE 1126	SITGAR (read as NULL)	not run	BLOQUÉ (données)
+Suivi DG B	1/3	REFERENTIEL_DOMAINES; GTIE 1126	–	not run	BLOQUÉ (données)
+Suivi DG C	6/8	DGL + GTIE 1126	SITGAR, MOTIFCLOTURE 1223 (read as NULL)	not run	BLOQUÉ (données)
+Suivi DG D, F, G, H	6–11 of 36–144	~30 months between 01/24 and 11/26; G: SIN_REG, SIN_BCA; H: HISTO_FFT_IRSA	–	not run	BLOQUÉ (données)
+Suivi DG I	7/87	REFERENTIEL_DOMAINES; quarter ends 2016–2026	–	not run	BLOQUÉ (données)
+Suivi PJ A vf	4/6	DGL + GTIE 0926	–	not run	BLOQUÉ (données)
+Suivi PJ A ugs, B vf, B ugs	0/6–9	0924, 0925, 0926 (+ SIN_HLIT for B)	–	not run	BLOQUÉ (données)
+Suivi PJ C ugs, D vf, E	9–11 of 99–111	~30 months (+ SIN_CIRC or SIN_HLIT)	–	not run	BLOQUÉ (données)
+Suivi PJ ETP	0/1	DTM.HISTO_OUVERTURES_UGS_PJ	–	not run	BLOQUÉ (données)
+Suivi PJ annexes	2/46	HISTO2, COTISAT, PORTEFAP, SIN_HLIT, 2026 photos	–	not run	BLOQUÉ (données)
+What this means:
 
-ÉTAPE 2 – Robustesse des 3 adaptations (à appliquer ensuite à tous les
-projets, un par un, après mon accord)
-- Colonnes TIMESTAMP : ne plus les lister à la main dans env.json ;
-  détecte-les automatiquement via INFORMATION_SCHEMA.COLUMNS au moment de
-  la lecture (avec cache), et applique DATE() seulement à celles-là.
-  En local, aucune conversion.
-- Mapping des tables : par environnement dans env.json, local inchangé.
-  Les entrées précises (ex. DATE0125.SIN_GTIE) doivent être prioritaires
-  sur le motif générique DATE{mmaa} : ajoute un test qui le prouve.
-- _ordre : même règle de tri métier en DuckDB et en BigQuery. Liste les
-  clés par table pour validation métier.
-- Un seul code : aucun "if bigquery" dans les scripts métier
-  (src/scripts) ; tout passe par commun/sources.py et le client.
-- Tous les tests DuckDB existants doivent rester verts. Pour chaque projet
-  basculé, liste-moi les comparaisons locales à relancer pour vérifier
-  que tout reste IDENTIQUE.
+Most of the blocks come down to 4 data sources: HISTO2, the 2024–2026 monthly photos, SIN_HLIT / SIN_CIRC, and the reference tables.
+The missing columns aren't a blocker. SITGAR and MOTIFCLOTURE are absent from some photos, and Suivi DG and PJ already read them as NULL, like SAS.
+The closest program is Suivi PJ A vf. It only lacks the 0926 photo. The 0.43 GB dry run on 21/12 validated the SQL with a study month moved to loaded photos, but at the recette month it stays BLOQUÉ (données).
+For Bilan 02, the program reads FORMATS, which my first pass missed because that step's SQL is only built at run time.
+Other housekeeping:
 
-Garde-fous inchangés : maximum_bytes_billed, aucune écriture hors du
-dataset de travail, aucune valeur réelle affichée, pas de création de
-dataset. Ne modifie pas env.json toi-même : liste-moi les ajouts.
-Commits avec chemins explicites.
+I've put PJ's env.json back to its committed version (dev section removed), as you asked.
+Four commits (65b32d5, d49b3a6, ea2b712, 673948a) still need git push origin main from the workstation.
+I'll stop here, as requested. Step 2 waits for your go-ahead, and ideally for the inventory refresh once you've logged back in.
 
-Commence par l'étape 1 et arrête-toi avec le tableau.
+237 t/s
+redo th echeck i got authenticated again
+HISTO2 has appeared since 21/12, but the 0.0 GB reported by the Bilan 01 and 04 dry runs looks suspicious. I'll check which tables the programs actually resolve to.
+
+I reran the check with your session; the inventory is up to date (2,629 tables). Still no program can run entirely on BigQuery today at its recette month. All 31 are BLOQUÉ (données) and none is BLOQUÉ (code): wherever a dry run could be launched, the SQL was valid.
+
+What's new since 21/12: the HISTO2 dataset now exists, created on 28/12, but its main tables are empty. ARCHI_SIN_DGL, ARCHI_SIN_GTIE and BASE_SIN_* have the right columns and 0 rows, so the load is probably still in progress. Only ARCHI_SIN_HB and ARCHI_SIN_VIC_PJD contain data, and none of our programs use them. ARCHI_SIN_REG and ARCHI_SIN_COU don't exist.
+
+Program	Tables OK	Missing (months)	Empty sources	Missing columns	Dry run	Verdict
+Bilan 01	2/2	–	ARCHI_SIN_DGL, ARCHI_SIN_GTIE	–	✅ OK (6 queries)	BLOQUÉ (données): SQL valid, sources empty
+Bilan 04	1/1	–	ARCHI_SIN_DGL	–	✅ OK (2 queries)	BLOQUÉ (données): SQL valid, source empty
+Bilan 08	1/1	–	ARCHI_SIN_DGL	–	Not possible (SQL built at run time)	BLOQUÉ (données)
+Bilan 09	1/1	–	ARCHI_SIN_GTIE	–	Not possible (SQL built at run time)	BLOQUÉ (données)
+Règlements MA/MP	2/3	ARCHI_SIN_REG	ARCHI_SIN_DGL/GTIE	–	not run	BLOQUÉ (données)
+Bilan 02	2/3	REFERENTIELS.FORMATS	–	–	not run	BLOQUÉ (données)
+Bilan 06	2/3	FORMATS	ARCHI_SIN_DGL/GTIE	CHARGE1026, CHARGE1126 (see below)	not run	BLOQUÉ (données)
+Bilan 07	4/11	ARCHI_SIN_COU, REF_EXPERT, SIN_OMT (1221 to 1225)	ARCHI_SIN_DGL, BASE_SIN_DGL	–	not run	BLOQUÉ (données)
+Bilan 03	0/5	SIN_CIRC (1221 to 1225)	–	–	not run	BLOQUÉ (données)
+Bilan 05	0/16	MVTPRMA/MP/M9, RESILPRE (1222 to 1225)	–	–	not run	BLOQUÉ (données)
+Bulletins IARD	2/8	CP_CI, FORMATS; DGL/GTIE 0725, 0726	ARCHI_SIN_DGL	–	not run	BLOQUÉ (données)
+Bulletins Récolte	4/10	DGL/GTIE 0725, 0726; MVTPRAC/MC 0726	–	–	not run	BLOQUÉ (données)
+Bulletins Grande Ampleur	7/12	DGL 0625, 0626, 0726; GTIE 0626, 1222	–	–	not run	BLOQUÉ (données)
+Suivi DG A, E	2/5	REFERENTIEL_DOMAINES; DGL/GTIE 1126	–	SITGAR (read as NULL)	not run	BLOQUÉ (données)
+Suivi DG B	1/3	REFERENTIEL_DOMAINES; GTIE 1126	–	–	not run	BLOQUÉ (données)
+Suivi DG C	6/8	DGL/GTIE 1126	–	SITGAR, MOTIFCLOTURE 1223 (read as NULL)	not run	BLOQUÉ (données)
+Suivi DG D, F, G, H, I	6–11 of 36–144	~30 months 01/24 to 11/26 (I: quarter ends 2016–2026); G: SIN_REG, SIN_BCA; H: HISTO_FFT_IRSA; I: REFERENTIEL_DOMAINES	–	–	not run	BLOQUÉ (données)
+Suivi PJ A vf	4/6	DGL/GTIE 0926	–	–	not run	BLOQUÉ (données)
+Suivi PJ A ugs, B vf, B ugs	0/6–9	0924, 0925, 0926 (+ SIN_HLIT for B)	–	–	not run	BLOQUÉ (données)
+Suivi PJ C ugs, D vf, E	9–11 of 99–111	~30 months (+ SIN_CIRC or SIN_HLIT)	–	–	not run	BLOQUÉ (données)
+Suivi PJ ETP	0/1	DTM.HISTO_OUVERTURES_UGS_PJ	–	–	not run	BLOQUÉ (données)
+Suivi PJ annexes	4/46	COTISAT, PORTEFAP, SIN_HLIT, 2026 photos	–	–	not run	BLOQUÉ (données)
+What it means:
+
+Bilan 01 and 04 are the closest. Their SQL is valid against the HISTO2 structure, the 0.0 GB comes from the tables being empty, and they'll be executable as soon as ARCHI_SIN_DGL / ARCHI_SIN_GTIE are loaded. Bilan 08 and 09 depend on the same two tables.
+Bilan 06: the program reads CHARGE1026 and CHARGE1126, which are monthly charge columns calculated from the run date. The HISTO2 structure loaded in BigQuery only goes up to CHARGE0926, so this is a version gap in the archive, not a code problem. The code already checks these columns are present before running.
+For the data team, the priority is filling HISTO2: ARCHI_SIN_DGL, ARCHI_SIN_GTIE, plus ARCHI_SIN_REG and ARCHI_SIN_COU. That unlocks Bilan 01, 04, 08 and 09 straight away, then Règlements, and Bilan 06/07 once the reference tables are there too.
+The tool now flags empty sources and treats them as blocking (commit f977f64). The full detail is in outils/inventaire_bigquery.xlsx. Five commits are still waiting for git push origin main. I'll stop here; step 2 waits for your go-ahead.
+
+140.4 t/s
+
+
+
+
+
+
+
+Type a message, @ to mention files... (
+Ctrl
+Shift
+A
+ to type)
