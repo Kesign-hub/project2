@@ -1,37 +1,42 @@
-the reason or this is whatto idenify what did we need tochange into our programs for it to be able to eb executed in with the bigquery tabels thats  what i need to reprt
-What has to change in our programs to run on the BigQuery tables
-Short answer: the business logic doesn't change. Our generated SQL is valid BigQuery: the dry runs on the real tables pass for Suivi PJ A vf / A ugs and Bilan 02 EncoursSinDgl. What fails is the way we read the source tables. That takes three changes, all in the shared read functions, plus run settings (in env.json) and safeguards on the BigQuery client.
+Objectif : savoir quels programmes peuvent s'exécuter ENTIÈREMENT sur
+BigQuery (caa-data-domsin-rec-ee) dès aujourd'hui, avec un code qui
+reste exécutable à l'identique en local (DuckDB) ET sur BigQuery.
 
-1. The three code changes
-#	Problem found on BigQuery	Error without the change	Change made	Where
-1	Different table names: the code reads DATE1225.SIN_DGL, but the photos are loaded as DPT_SIN_DGL.SIN_DGL_1225 (and DPT_TMP_SIN_GTIE for some months). The DATEmmaa datasets exist but are empty.	Table not found	Mapping per environment in env.json (tables_sources). The code keeps writing DATEmmaa.TABLE.	commun/sources.py (resoudre), called by the photo-reading function
-2	Date types: DTOUV, DTCLOS, DTSURV… are TIMESTAMP in BigQuery, DATE in our tests	No matching signature for operator >= : TIMESTAMP, DATE	DATE(col) when reading, only for the columns env.json declares. A check on counts (no values displayed) showed they're always at 00:00:00, so there's no one-day shift. DTAFFECT_H has real times but isn't used.	commun/sources.py (colonne_lue)
-3	_ordre doesn't exist: it was the SAS physical row order, added during our local extraction. The programs use it to break ties (NODUPKEY / FIRST. / LAST., MERGE, concatenating guarantees, cumulative sums).	Unrecognized name: _ordre	_ordre is recomputed when reading: ROW_NUMBER() on a business key per table (e.g. SIN, GTIESIN, DTOUV for SIN_GTIE; SIN, NUMREG for SIN_REG), then the other columns. The SQL is the same in DuckDB and BigQuery, so it's deterministic.	commun/sources.py (ordre_metier) + context.json (ordre_lecture)
-What doesn't change: business rules, joins, aggregations, rules reproducing SAS bugs, output tables, and the scripts in src/scripts.
+ÉTAPE 1 – Inventaire (aucune modification de code)
+Pour chaque programme des 5 projets (Bilan MA/MP, Règlements, Bulletins,
+Suivi DG, Suivi PJ), et pour le mois d'étude de recette utilisé :
+- vérifie que TOUTES les tables sources existent dans BigQuery pour TOUS
+  les mois/photos nécessaires (après mapping) ;
+- vérifie que toutes les colonnes lues existent (ou sont gérées comme
+  NULL, comme en SAS) ;
+- lance un dry run du SQL complet du programme (aucune exécution réelle,
+  aucune écriture, aucune valeur affichée).
+Donne-moi un tableau :
+programme | tables OK / manquantes (avec mois manquants) | colonnes
+manquantes | dry run OK / erreur | verdict : EXÉCUTABLE MAINTENANT /
+BLOQUÉ (données) / BLOQUÉ (code).
+Trie le tableau : d'abord les exécutables maintenant.
 
-2. Settings and safeguards (no business code)
-env.json > dev:
-project caa-data-domsin-rec-ee, location europe-west1 (the sources aren't in EU);
-personal target dataset and maximum_bytes_billed;
-table mapping and the list of TIMESTAMP columns.
-BigQuery client (commun/BqClient.py):
-caps the bytes billed;
-refuses any write outside the target dataset (no write to DPT_SIN_* or a shared dataset);
-takes the location as a setting.
-Column checks per photo: a column missing from a photo is still read as NULL, like in SAS. Example: SITGAR everywhere, and MOTIFCLOTURE in 12/22 and 12/23. Nothing to change here: the existing mechanism also works on BigQuery.
-3. Status
-Project	Changes applied	Local tests	BigQuery check
-Suivi PJ	✅ Yes (commit ea2b712)	✅ 26 green	✅ A vf dry run valid (0.43 GB)
-Suivi DG, Bilan MA/MP, Règlements, Bulletins	⏳ Not yet; same change to apply to their read functions	✅ Green (unchanged)	Valid in the manual test (names, dates and _ordre swapped by hand) for Bilan 02 EncoursSinDgl
-4. Remaining risk
-Tie-breaking _ordre: where SAS broke ties by physical row order, the business key can choose a different row. Examples: CHEMIN when two history rows share a TIMESTAMP, Bilan NODUPKEYs, the order of the concatenated guarantees. That's why each project's local recette has to be rerun once it's switched over. The keys must also be validated with the business / Accenture.
+ÉTAPE 2 – Robustesse des 3 adaptations (à appliquer ensuite à tous les
+projets, un par un, après mon accord)
+- Colonnes TIMESTAMP : ne plus les lister à la main dans env.json ;
+  détecte-les automatiquement via INFORMATION_SCHEMA.COLUMNS au moment de
+  la lecture (avec cache), et applique DATE() seulement à celles-là.
+  En local, aucune conversion.
+- Mapping des tables : par environnement dans env.json, local inchangé.
+  Les entrées précises (ex. DATE0125.SIN_GTIE) doivent être prioritaires
+  sur le motif générique DATE{mmaa} : ajoute un test qui le prouve.
+- _ordre : même règle de tri métier en DuckDB et en BigQuery. Liste les
+  clés par table pour validation métier.
+- Un seul code : aucun "if bigquery" dans les scripts métier
+  (src/scripts) ; tout passe par commun/sources.py et le client.
+- Tous les tests DuckDB existants doivent rester verts. Pour chaque projet
+  basculé, liste-moi les comparaisons locales à relancer pour vérifier
+  que tout reste IDENTIQUE.
 
-5. Not a code issue: missing data
-HISTO2;
-REFERENTIEL_DOMAINES, FORMATS, CP_CI, HISTO_FFT_IRSA;
-SIN_HLIT, SIN_CIRC, SIN_REG, SIN_BCA;
-the historical photos (before 12/22, and the months between 01/24 and 11/25).
-Most programs can't run on BigQuery until those are loaded. This is what the message to the data team asks for.
+Garde-fous inchangés : maximum_bytes_billed, aucune écriture hors du
+dataset de travail, aucune valeur réelle affichée, pas de création de
+dataset. Ne modifie pas env.json toi-même : liste-moi les ajouts.
+Commits avec chemins explicites.
 
-110.8 t/s
-
+Commence par l'étape 1 et arrête-toi avec le tableau.
